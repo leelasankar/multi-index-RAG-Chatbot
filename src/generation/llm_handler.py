@@ -1,16 +1,77 @@
-"""LLM Handler for Ollama integration"""
+"""LLM Handler — Groq cloud API (fast, free) with Ollama fallback"""
 
+import logging
+import os
 import requests
 import json
-import logging
-from typing import Optional
-from src.config import OLLAMA_API_URL, OLLAMA_LLM_MODEL, OLLAMA_EMBEDDING_MODEL
+from typing import Optional, Iterator
+from src.config import OLLAMA_API_URL, OLLAMA_LLM_MODEL, GROQ_API_KEY, GROQ_LLM_MODEL
 
 logger = logging.getLogger(__name__)
 
 
+class GroqLLMHandler:
+    """Ultra-fast cloud LLM via Groq (free tier: 14 400 req/day)"""
+
+    def __init__(
+        self,
+        api_key: str = GROQ_API_KEY,
+        model: str = GROQ_LLM_MODEL,
+        temperature: float = 0.7,
+        top_p: float = 0.9,
+        top_k: int = 40,
+    ):
+        from groq import Groq
+        self.client = Groq(api_key=api_key)
+        self.model = model
+        self.temperature = temperature
+        self.top_p = top_p
+        self.top_k = top_k
+        self.api_url = "https://api.groq.com"
+
+    def health_check(self) -> bool:
+        try:
+            self.client.models.list()
+            return True
+        except Exception as e:
+            logger.error(f"Groq health check failed: {e}")
+            return False
+
+    def generate(self, prompt: str, stream: bool = False, max_tokens: int = 512) -> str:
+        try:
+            response = self.client.chat.completions.create(
+                model=self.model,
+                messages=[{"role": "user", "content": prompt}],
+                temperature=self.temperature,
+                max_tokens=max_tokens,
+                stream=False,
+            )
+            return response.choices[0].message.content or ""
+        except Exception as e:
+            logger.error(f"Groq generate error: {e}")
+            return f"Error: {e}"
+
+    def stream_generate(self, prompt: str, max_tokens: int = 512) -> Iterator[str]:
+        """Yield tokens one-by-one for SSE streaming"""
+        try:
+            stream = self.client.chat.completions.create(
+                model=self.model,
+                messages=[{"role": "user", "content": prompt}],
+                temperature=self.temperature,
+                max_tokens=max_tokens,
+                stream=True,
+            )
+            for chunk in stream:
+                token = chunk.choices[0].delta.content or ""
+                if token:
+                    yield token
+        except Exception as e:
+            logger.error(f"Groq stream error: {e}")
+            yield f"Error: {e}"
+
+
 class OllamaLLMHandler:
-    """Handler for Ollama local LLM"""
+    """Fallback handler for local Ollama (used if no Groq key)"""
 
     def __init__(
         self,
@@ -27,7 +88,6 @@ class OllamaLLMHandler:
         self.top_k = top_k
 
     def health_check(self) -> bool:
-        """Check if Ollama is running"""
         try:
             response = requests.get(f"{self.api_url}/api/tags", timeout=5)
             return response.status_code == 200
@@ -35,145 +95,81 @@ class OllamaLLMHandler:
             logger.error(f"Ollama health check failed: {e}")
             return False
 
-    def generate(
-        self,
-        prompt: str,
-        stream: bool = False,
-        max_tokens: Optional[int] = None,
-    ) -> str:
-        """
-        Generate response using Ollama
-
-        Args:
-            prompt: The input prompt
-            stream: Whether to stream response
-            max_tokens: Maximum tokens to generate
-
-        Returns:
-            Generated text response
-        """
+    def generate(self, prompt: str, stream: bool = False, max_tokens: Optional[int] = None) -> str:
         try:
             payload = {
                 "model": self.model,
                 "prompt": prompt,
-                "stream": stream,
-                "temperature": self.temperature,
-                "top_p": self.top_p,
-                "top_k": self.top_k,
+                "stream": False,
+                "options": {
+                    "temperature": self.temperature,
+                    "top_p": self.top_p,
+                    "top_k": self.top_k,
+                    "num_gpu": 0,          # force CPU — avoids CUDA OOM
+                },
             }
-
             if max_tokens:
-                payload["num_predict"] = max_tokens
-
-            response = requests.post(
-                f"{self.api_url}/api/generate",
-                json=payload,
-                timeout=60,
-            )
-
-            if response.status_code != 200:
-                logger.error(f"Ollama API error: {response.status_code}")
+                payload["options"]["num_predict"] = max_tokens
+            r = requests.post(f"{self.api_url}/api/generate", json=payload, timeout=180)
+            if r.status_code != 200:
+                logger.error(f"Ollama error body: {r.text}")
                 return "Error generating response"
-
-            if stream:
-                result = ""
-                for line in response.iter_lines():
-                    if line:
-                        data = json.loads(line)
-                        result += data.get("response", "")
-                return result
-            else:
-                data = response.json()
-                return data.get("response", "")
-
+            return r.json().get("response", "")
         except Exception as e:
-            logger.error(f"Error calling Ollama: {e}")
-            return f"Error: {str(e)}"
+            logger.error(f"Ollama error: {e}")
+            return f"Error: {e}"
 
-    def chat(
-        self,
-        messages: list,
-        stream: bool = False,
-    ) -> str:
-        """
-        Chat endpoint with message history
-
-        Args:
-            messages: List of message dicts with 'role' and 'content'
-            stream: Whether to stream response
-
-        Returns:
-            Generated chat response
-        """
+    def stream_generate(self, prompt: str, max_tokens: int = 512) -> Iterator[str]:
         try:
             payload = {
                 "model": self.model,
-                "messages": messages,
-                "stream": stream,
-                "temperature": self.temperature,
+                "prompt": prompt,
+                "stream": True,
+                "options": {
+                    "temperature": self.temperature,
+                    "num_predict": max_tokens,
+                    "num_gpu": 0,          # force CPU
+                },
             }
-
-            response = requests.post(
-                f"{self.api_url}/api/chat",
-                json=payload,
-                timeout=60,
-            )
-
-            if response.status_code != 200:
-                logger.error(f"Ollama API error: {response.status_code}")
-                return "Error generating response"
-
-            if stream:
-                result = ""
-                for line in response.iter_lines():
-                    if line:
-                        data = json.loads(line)
-                        result += data.get("message", {}).get("content", "")
-                return result
-            else:
-                data = response.json()
-                return data.get("message", {}).get("content", "")
-
+            r = requests.post(f"{self.api_url}/api/generate", json=payload, stream=True, timeout=180)
+            for line in r.iter_lines():
+                if line:
+                    data = json.loads(line)
+                    token = data.get("response", "")
+                    if token:
+                        yield token
+                    if data.get("done"):
+                        break
         except Exception as e:
-            logger.error(f"Error calling Ollama chat: {e}")
-            return f"Error: {str(e)}"
+            yield f"Error: {e}"
+
+
+def get_llm_handler():
+    """Return best available LLM handler: Groq if key set, else Ollama"""
+    if GROQ_API_KEY and GROQ_API_KEY != "your_groq_api_key_here":
+        logger.info("Using Groq LLM handler")
+        return GroqLLMHandler()
+    logger.info("Using Ollama LLM handler (local)")
+    return OllamaLLMHandler()
 
 
 class OllamaEmbeddings:
-    """Wrapper for Ollama embeddings"""
+    """Legacy Ollama embeddings wrapper (kept for compatibility)"""
 
-    def __init__(
-        self,
-        api_url: str = OLLAMA_API_URL,
-        model: str = OLLAMA_EMBEDDING_MODEL,
-    ):
+    def __init__(self, api_url: str = OLLAMA_API_URL, model: str = "nomic-embed-text"):
         self.api_url = api_url
         self.model = model
 
     def embed_text(self, text: str) -> list:
-        """Generate embedding for a single text"""
         try:
-            response = requests.post(
+            r = requests.post(
                 f"{self.api_url}/api/embeddings",
                 json={"model": self.model, "prompt": text},
                 timeout=60,
             )
-
-            if response.status_code != 200:
-                logger.error(f"Ollama embeddings error: {response.status_code}")
+            if r.status_code != 200:
                 return []
-
-            data = response.json()
-            return data.get("embedding", [])
-
+            return r.json().get("embedding", [])
         except Exception as e:
-            logger.error(f"Error generating embedding: {e}")
+            logger.error(f"Ollama embedding error: {e}")
             return []
-
-    def embed_texts(self, texts: list) -> list:
-        """Generate embeddings for multiple texts"""
-        embeddings = []
-        for text in texts:
-            embedding = self.embed_text(text)
-            embeddings.append(embedding)
-        return embeddings

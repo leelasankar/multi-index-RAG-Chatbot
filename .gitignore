@@ -43,9 +43,8 @@ ENV
 .env.*.local
 
 # Indices and large files
-data/indices/*.faiss
-data/indices/*.pkl
-data/indices/manifest.json
+data/indices/
+data/documents/
 
 # Logs
 *.log
@@ -78,3 +77,13 @@ htmlcov/
 # IDE
 *.sublime-project
 *.sublime-workspace
+
+# Claude Code internal tooling
+.claude/
+
+# Large binary / media files
+*.pdf
+*.jpg
+*.jpeg
+*.png
+*.gif

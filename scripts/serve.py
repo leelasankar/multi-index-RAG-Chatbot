@@ -1,7 +1,13 @@
 """Script to run the FastAPI server"""
 
 import logging
+import os
 import sys
+from pathlib import Path
+
+# Add project root to path so `src` package is importable
+sys.path.insert(0, str(Path(__file__).parent.parent))
+
 import uvicorn
 from src.config import API_PORT, API_HOST, DEBUG
 
@@ -24,10 +30,11 @@ def main():
         logger.info(f"Starting server on {API_HOST}:{API_PORT}")
         logger.info("API documentation available at http://localhost:8000/docs")
 
+        port = int(os.environ.get("PORT", API_PORT))  # Render sets $PORT
         uvicorn.run(
             app,
             host=API_HOST,
-            port=API_PORT,
+            port=port,
             log_level="debug" if DEBUG else "info",
         )
 

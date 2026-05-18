@@ -1,7 +1,12 @@
 """FastAPI routes for RAG chatbot"""
 
 import logging
-from fastapi import APIRouter, HTTPException
+import shutil
+import json
+from pathlib import Path
+from fastapi import APIRouter, HTTPException, UploadFile, File
+from fastapi.responses import StreamingResponse
+from src.config import DOCUMENTS_DIR
 from src.api.schemas import (
     ChatRequest,
     ChatResponse,
@@ -10,7 +15,7 @@ from src.api.schemas import (
     SourceInfo,
 )
 from src.chat.rag_pipeline import RAGPipeline
-from src.generation.llm_handler import OllamaLLMHandler
+from src.generation.llm_handler import get_llm_handler
 from src.retrieval.multi_index_retriever import MultiIndexRetriever
 from src.indexing.index_manager import IndexManager
 
@@ -32,17 +37,17 @@ def set_rag_pipeline(pipeline: RAGPipeline):
 async def health_check():
     """Health check endpoint"""
     try:
-        llm_handler = OllamaLLMHandler()
-        ollama_connected = llm_handler.health_check()
+        llm_handler = get_llm_handler()
+        llm_connected = llm_handler.health_check()
 
         indices_info = IndexManager.get_indices_info()
         indices_available = indices_info is not None and len(indices_info) > 0
 
         return HealthResponse(
             status="healthy",
-            ollama_connected=ollama_connected,
+            ollama_connected=llm_connected,
             indices_available=indices_available,
-            message="RAG chatbot is ready" if ollama_connected and indices_available else "Some components are not available",
+            message="RAG chatbot is ready" if llm_connected and indices_available else "Some components are not available",
         )
     except Exception as e:
         logger.error(f"Health check error: {e}")
@@ -97,6 +102,45 @@ async def chat(request: ChatRequest):
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@router.post("/chat/stream")
+async def chat_stream(request: ChatRequest):
+    """Streaming chat endpoint — returns SSE tokens as they generate"""
+    if not rag_pipeline:
+        raise HTTPException(status_code=503, detail="RAG pipeline not initialized. Build indices first.")
+    if not request.query or not request.query.strip():
+        raise HTTPException(status_code=400, detail="Query cannot be empty")
+
+    async def generate():
+        try:
+            # Retrieve and rerank docs (fast, non-streaming)
+            retrieved = rag_pipeline.retriever.retrieve(request.query, request.top_k)
+            filtered  = rag_pipeline.reranker.filter_by_threshold(retrieved, request.similarity_threshold)
+
+            if not filtered:
+                yield f"data: {json.dumps({'token': 'No relevant documents found for your query.', 'done': False})}\n\n"
+                yield f"data: {json.dumps({'sources': [], 'done': True})}\n\n"
+                return
+
+            reranked = rag_pipeline.reranker.rerank_by_score(filtered)
+            reranked = rag_pipeline.reranker.deduplicate(reranked)
+            context, _ = rag_pipeline.context_processor.build_context(reranked)
+            prompt     = rag_pipeline.context_processor.build_prompt(request.query, context)
+            sources    = rag_pipeline.reranker.get_source_links(reranked)
+
+            # Stream tokens from LLM (Groq or Ollama)
+            for token in rag_pipeline.llm_handler.stream_generate(prompt, max_tokens=512):
+                yield f"data: {json.dumps({'token': token, 'done': False})}\n\n"
+
+            yield f"data: {json.dumps({'sources': sources, 'done': True})}\n\n"
+
+        except Exception as e:
+            logger.error(f"Streaming error: {e}")
+            yield f"data: {json.dumps({'token': f'Error: {str(e)}', 'done': True})}\n\n"
+
+    return StreamingResponse(generate(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
 @router.get("/stats", response_model=StatsResponse)
 async def get_stats():
     """Get pipeline statistics"""
@@ -121,6 +165,28 @@ async def get_stats():
     except Exception as e:
         logger.error(f"Stats error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/upload")
+async def upload_document(file: UploadFile = File(...)):
+    """Upload a document (PDF, TXT, MD) to the documents directory"""
+    allowed = {".pdf", ".txt", ".md"}
+    suffix = Path(file.filename).suffix.lower()
+    if suffix not in allowed:
+        raise HTTPException(
+            status_code=400,
+            detail=f"File type '{suffix}' not supported. Use PDF, TXT, or MD.",
+        )
+
+    dest = Path(DOCUMENTS_DIR) / file.filename
+    try:
+        with dest.open("wb") as f:
+            shutil.copyfileobj(file.file, f)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to save file: {e}")
+
+    logger.info(f"Uploaded: {file.filename}")
+    return {"filename": file.filename, "status": "saved"}
 
 
 @router.post("/rebuild-indices")
@@ -150,7 +216,7 @@ async def rebuild_indices(documents_dir: str = "./data/documents"):
             )
 
         # Update global pipeline
-        llm_handler = OllamaLLMHandler()
+        llm_handler = get_llm_handler()
         retriever = MultiIndexRetriever(indices, metadata)
         global rag_pipeline
         rag_pipeline = RAGPipeline(retriever, llm_handler)

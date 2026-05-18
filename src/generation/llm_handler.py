@@ -5,9 +5,24 @@ import os
 import requests
 import json
 from typing import Optional, Iterator
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 from src.config import OLLAMA_API_URL, OLLAMA_LLM_MODEL, GROQ_API_KEY, GROQ_LLM_MODEL
 
 logger = logging.getLogger(__name__)
+
+# Global session for connection pooling
+_session = None
+
+def get_session():
+    global _session
+    if _session is None:
+        _session = requests.Session()
+        retry_strategy = Retry(total=2, backoff_factor=0.3, status_forcelist=[429, 500, 502, 503, 504])
+        adapter = HTTPAdapter(max_retries=retry_strategy, pool_connections=10, pool_maxsize=10)
+        _session.mount("http://", adapter)
+        _session.mount("https://", adapter)
+    return _session
 
 
 class GroqLLMHandler:
@@ -89,10 +104,10 @@ class OllamaLLMHandler:
 
     def health_check(self) -> bool:
         try:
-            response = requests.get(f"{self.api_url}/api/tags", timeout=5)
+            response = get_session().get(f"{self.api_url}/api/tags", timeout=3)
             return response.status_code == 200
         except Exception as e:
-            logger.error(f"Ollama health check failed: {e}")
+            logger.debug(f"Ollama health check failed: {e}")
             return False
 
     def generate(self, prompt: str, stream: bool = False, max_tokens: Optional[int] = None) -> str:
@@ -105,18 +120,18 @@ class OllamaLLMHandler:
                     "temperature": self.temperature,
                     "top_p": self.top_p,
                     "top_k": self.top_k,
-                    "num_gpu": 0,          # force CPU — avoids CUDA OOM
+                    "num_gpu": 0,
                 },
             }
             if max_tokens:
                 payload["options"]["num_predict"] = max_tokens
-            r = requests.post(f"{self.api_url}/api/generate", json=payload, timeout=180)
+            r = get_session().post(f"{self.api_url}/api/generate", json=payload, timeout=120)
             if r.status_code != 200:
-                logger.error(f"Ollama error body: {r.text}")
+                logger.debug(f"Ollama error: {r.status_code}")
                 return "Error generating response"
             return r.json().get("response", "")
         except Exception as e:
-            logger.error(f"Ollama error: {e}")
+            logger.debug(f"Ollama error: {e}")
             return f"Error: {e}"
 
     def stream_generate(self, prompt: str, max_tokens: int = 512) -> Iterator[str]:
@@ -128,10 +143,10 @@ class OllamaLLMHandler:
                 "options": {
                     "temperature": self.temperature,
                     "num_predict": max_tokens,
-                    "num_gpu": 0,          # force CPU
+                    "num_gpu": 0,
                 },
             }
-            r = requests.post(f"{self.api_url}/api/generate", json=payload, stream=True, timeout=180)
+            r = get_session().post(f"{self.api_url}/api/generate", json=payload, stream=True, timeout=120)
             for line in r.iter_lines():
                 if line:
                     data = json.loads(line)
@@ -141,7 +156,7 @@ class OllamaLLMHandler:
                     if data.get("done"):
                         break
         except Exception as e:
-            yield f"Error: {e}"
+            logger.debug(f"Stream error: {e}")
 
 
 def get_llm_handler():
@@ -162,14 +177,14 @@ class OllamaEmbeddings:
 
     def embed_text(self, text: str) -> list:
         try:
-            r = requests.post(
+            r = get_session().post(
                 f"{self.api_url}/api/embeddings",
                 json={"model": self.model, "prompt": text},
-                timeout=60,
+                timeout=30,
             )
             if r.status_code != 200:
                 return []
             return r.json().get("embedding", [])
         except Exception as e:
-            logger.error(f"Ollama embedding error: {e}")
+            logger.debug(f"Embedding error: {e}")
             return []

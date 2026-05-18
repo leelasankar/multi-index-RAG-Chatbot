@@ -5,6 +5,10 @@ import os
 import sys
 from pathlib import Path
 
+# Set before any torch/sentence_transformers import to avoid CUDA hang on Windows
+os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")
+os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+
 # Add project root to path so `src` package is importable
 sys.path.insert(0, str(Path(__file__).parent.parent))
 

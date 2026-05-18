@@ -25,6 +25,10 @@ class ContextProcessor:
         sources = []
 
         for i, doc in enumerate(documents, 1):
+            required_keys = {'text', 'source', 'chunk_id', 'similarity'}
+            if not required_keys.issubset(doc.keys()):
+                logger.warning(f"Document {i} missing keys: {required_keys - doc.keys()}, skipping")
+                continue
             # Format each document
             doc_str = (
                 f"[Document {i}]\n"

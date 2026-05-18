@@ -31,15 +31,15 @@ DEBUG = os.getenv("DEBUG", "False").lower() == "true"
 # RAG
 NUM_INDICES = int(os.getenv("NUM_INDICES", 5))
 TOP_K_PER_INDEX = int(os.getenv("TOP_K_PER_INDEX", 5))
-SIMILARITY_THRESHOLD = float(os.getenv("SIMILARITY_THRESHOLD", 0.3))
-CONTEXT_WINDOW = int(os.getenv("CONTEXT_WINDOW", 2000))
+SIMILARITY_THRESHOLD = float(os.getenv("SIMILARITY_THRESHOLD", 0.5))
+CONTEXT_WINDOW = int(os.getenv("CONTEXT_WINDOW", 1500))
 
 # Chunking
-CHUNK_SIZE = int(os.getenv("CHUNK_SIZE", 512))
-CHUNK_OVERLAP = int(os.getenv("CHUNK_OVERLAP", 50))
+CHUNK_SIZE = int(os.getenv("CHUNK_SIZE", 400))
+CHUNK_OVERLAP = int(os.getenv("CHUNK_OVERLAP", 30))
 
 # Logging
 LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO")
 
-# all-MiniLM-L6-v2 produces 384-dim vectors
-EMBEDDING_DIMENSION = 384
+# nomic-embed-text produces 768-dim vectors
+EMBEDDING_DIMENSION = 768

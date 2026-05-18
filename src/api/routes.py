@@ -1,10 +1,11 @@
 """FastAPI routes for RAG chatbot"""
 
+import asyncio
 import logging
 import shutil
 import json
 from pathlib import Path
-from fastapi import APIRouter, HTTPException, UploadFile, File
+from fastapi import APIRouter, HTTPException, UploadFile, File, Query
 from fastapi.responses import StreamingResponse
 from src.config import DOCUMENTS_DIR
 from src.api.schemas import (
@@ -25,6 +26,7 @@ router = APIRouter()
 
 # Global variables (will be initialized in app startup)
 rag_pipeline: RAGPipeline = None
+_pipeline_lock = asyncio.Lock()
 
 
 def set_rag_pipeline(pipeline: RAGPipeline):
@@ -69,10 +71,8 @@ async def chat(request: ChatRequest):
                 status_code=400, detail="Query cannot be empty"
             )
 
-        logger.info(f"Chat request: {request.query}")
-
-        # Process query
-        result = rag_pipeline.process(
+        # Process query (use async)
+        result = await rag_pipeline.process_async(
             query=request.query,
             top_k=request.top_k,
             similarity_threshold=request.similarity_threshold,
@@ -190,7 +190,7 @@ async def upload_document(file: UploadFile = File(...)):
 
 
 @router.post("/rebuild-indices")
-async def rebuild_indices(documents_dir: str = "./data/documents"):
+async def rebuild_indices(documents_dir: str = Query("./data/documents")):
     """Rebuild indices from documents directory"""
     try:
         from src.indexing.index_builder import FAISSIndexBuilder
@@ -204,7 +204,7 @@ async def rebuild_indices(documents_dir: str = "./data/documents"):
 
         if not indices:
             raise HTTPException(
-                status_code=400, detail="Failed to build indices"
+                status_code=400, detail="Failed to build indices — no documents found or embedding failed"
             )
 
         # Save indices
@@ -215,11 +215,12 @@ async def rebuild_indices(documents_dir: str = "./data/documents"):
                 status_code=500, detail="Failed to save indices"
             )
 
-        # Update global pipeline
-        llm_handler = get_llm_handler()
-        retriever = MultiIndexRetriever(indices, metadata)
-        global rag_pipeline
-        rag_pipeline = RAGPipeline(retriever, llm_handler)
+        # Update global pipeline with lock to prevent race conditions
+        async with _pipeline_lock:
+            global rag_pipeline
+            llm_handler = get_llm_handler()
+            retriever = MultiIndexRetriever(indices, metadata)
+            rag_pipeline = RAGPipeline(retriever, llm_handler)
 
         logger.info("Indices rebuilt successfully")
 

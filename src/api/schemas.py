@@ -9,7 +9,7 @@ class ChatRequest(BaseModel):
 
     query: str
     top_k: Optional[int] = 5
-    similarity_threshold: Optional[float] = 0.6
+    similarity_threshold: Optional[float] = 0.4
 
 
 class SourceInfo(BaseModel):

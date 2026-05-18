@@ -131,10 +131,10 @@ class MultiIndexRetriever:
             results = results[:top_k]
 
         # Convert distances to similarity scores
+        # Vectors are L2-normalized, so cosine_sim = 1 - squared_L2/2 (range 0..1)
         retrieved = []
         for dist, meta in results:
-            # Convert L2 distance to similarity (lower distance = higher similarity)
-            similarity = 1 / (1 + dist)
+            similarity = float(max(0.0, 1.0 - dist / 2.0))
             retrieved.append({
                 "text": meta["text"],
                 "source": meta["source"],
@@ -172,10 +172,10 @@ class MultiIndexRetriever:
             results = results[:top_k]
 
         # Convert distances to similarity scores
+        # Vectors are L2-normalized, so cosine_sim = 1 - squared_L2/2 (range 0..1)
         retrieved = []
         for dist, meta in results:
-            # Convert L2 distance to similarity
-            similarity = 1 / (1 + dist)
+            similarity = float(max(0.0, 1.0 - dist / 2.0))
             retrieved.append({
                 "text": meta["text"],
                 "source": meta["source"],

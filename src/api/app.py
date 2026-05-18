@@ -21,8 +21,6 @@ logger = logging.getLogger(__name__)
 async def lifespan(app: FastAPI):
     """Initialize RAG pipeline on startup"""
     try:
-        logger.info("Initializing RAG pipeline...")
-
         indices, metadata, success = IndexManager.load_indices()
 
         if not success or not indices:
@@ -30,18 +28,14 @@ async def lifespan(app: FastAPI):
                 "No indices found. Please build indices using /api/rebuild-indices"
             )
         else:
-            logger.info(f"Loaded {len(indices)} indices")
-
             llm_handler = get_llm_handler()
 
             if not llm_handler.health_check():
                 logger.error("LLM backend not reachable. Check GROQ_API_KEY or Ollama.")
             else:
-                logger.info(f"LLM ready: {llm_handler.model}")
                 retriever = MultiIndexRetriever(indices, metadata)
                 rag_pipeline = RAGPipeline(retriever, llm_handler)
                 set_rag_pipeline(rag_pipeline)
-                logger.info("RAG pipeline initialized successfully")
 
     except Exception as e:
         logger.error(f"Error initializing RAG pipeline: {e}")

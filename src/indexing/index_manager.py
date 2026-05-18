@@ -2,7 +2,6 @@
 
 import logging
 import json
-import faiss
 import pickle
 from pathlib import Path
 from typing import List, Dict, Optional, Tuple
@@ -37,8 +36,9 @@ class IndexManager:
 
             # Save each index
             for idx, index in enumerate(indices):
-                index_file = indices_path / f"index_{idx}.faiss"
-                faiss.write_index(index, str(index_file))
+                index_file = indices_path / f"index_{idx}.pkl"
+                with open(index_file, "wb") as f:
+                    pickle.dump(index, f)
                 logger.info(f"Saved index {idx} to {index_file}")
 
             # Save metadata
@@ -86,13 +86,14 @@ class IndexManager:
             indices = []
             for meta in metadata:
                 idx = meta["index_id"]
-                index_file = indices_path / f"index_{idx}.faiss"
+                index_file = indices_path / f"index_{idx}.pkl"
 
                 if not index_file.exists():
                     logger.warning(f"Index file not found: {index_file}")
                     continue
 
-                index = faiss.read_index(str(index_file))
+                with open(index_file, "rb") as f:
+                    index = pickle.load(f)
                 indices.append(index)
                 logger.info(f"Loaded index {idx}")
 
